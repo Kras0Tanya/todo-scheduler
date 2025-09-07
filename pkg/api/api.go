@@ -4,36 +4,48 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 )
 
 // nextDateHandler handles GET /api/nextdate
 func nextDateHandler(w http.ResponseWriter, r *http.Request) {
+	// Explicitly check method
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not supported")
+		return
+	}
+
 	nowStr := r.FormValue("now")
 	dateStr := r.FormValue("date")
 	repeat := r.FormValue("repeat")
 
 	if dateStr == "" {
-		http.Error(w, `{"error":"Date not specified"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "Date not specified")
 		return
 	}
 
-	// current date by default
+	// default current date
 	now := time.Now().UTC()
 	if nowStr != "" {
-		if n, err := time.Parse(DateFormat, nowStr); err == nil {
-			now = n
+		n, err := time.Parse(DateFormat, nowStr)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Invalid 'now' date format")
+			return
 		}
+		now = n
 	}
 
 	next, err := NextDate(now, dateStr, repeat)
 	if err != nil {
-		http.Error(w, `{"error":"Invalid repeat rule"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "Invalid repeat rule")
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	fmt.Fprint(w, next)
+	if _, err := fmt.Fprint(w, next); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to write response")
+	}
 }
 
 // taskHandler routes requests based on HTTP methods
@@ -48,25 +60,31 @@ func taskHandler(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	case http.MethodDelete:
 		deleteTaskHandler(w, r, db)
 	default:
-		http.Error(w, `{"error":"Method not supported"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not supported")
 	}
 }
 
 // Init registers API handlers in ServeMux
 func Init(mux *http.ServeMux, db *sql.DB) {
-	mux.HandleFunc("/api/signin", signinHandler)
+	// load configuration once
+	envPass := os.Getenv("TODO_PASSWORD")
+	cfg := AuthConfig{
+		Password: envPass,
+		Hash:     passwordHash(envPass),
+	}
+
+	// public endpoints
+	mux.HandleFunc("/api/signin", signinHandler(cfg))
+	mux.HandleFunc("/api/nextdate", nextDateHandler)
 
 	// protected endpoints
-	mux.HandleFunc("/api/task", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/task", authMiddleware(cfg, func(w http.ResponseWriter, r *http.Request) {
 		taskHandler(w, r, db)
 	}))
-	mux.HandleFunc("/api/tasks", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/tasks", authMiddleware(cfg, func(w http.ResponseWriter, r *http.Request) {
 		tasksHandler(w, r)
 	}))
-	mux.HandleFunc("/api/task/done", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/task/done", authMiddleware(cfg, func(w http.ResponseWriter, r *http.Request) {
 		doneTaskHandler(w, r, db)
 	}))
-
-	// nextdate remains open (for testing)
-	mux.HandleFunc("/api/nextdate", nextDateHandler)
 }

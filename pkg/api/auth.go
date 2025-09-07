@@ -5,13 +5,19 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// jwtSecret should be configurable in real production
 var jwtSecret = []byte("super-secret")
+
+// configuration injected into handlers
+type AuthConfig struct {
+	Password string
+	Hash     string
+}
 
 // structure for incoming request
 type signinReq struct {
@@ -31,61 +37,59 @@ func passwordHash(p string) string {
 }
 
 // signinHandler handles POST /api/signin
-func signinHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"Method not supported"}`, http.StatusMethodNotAllowed)
-		return
+func signinHandler(cfg AuthConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method not supported")
+			return
+		}
+
+		var req signinReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Error reading JSON")
+			return
+		}
+
+		if cfg.Password == "" {
+			writeJSONError(w, http.StatusInternalServerError, "Password not set on server")
+			return
+		}
+
+		if req.Password != cfg.Password {
+			writeJSONError(w, http.StatusUnauthorized, "Invalid password")
+			return
+		}
+
+		// create token with password hash
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+			"hash":   cfg.Hash,
+			"exp":    time.Now().Add(8 * time.Hour).Unix(),
+			"iat":    time.Now().Unix(),
+			"issuer": "todo-scheduler",
+		})
+
+		tokenStr, err := token.SignedString(jwtSecret)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Error generating token")
+			return
+		}
+
+		writeJSON(w, signinResp{Token: tokenStr})
 	}
-
-	var req signinReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, signinResp{Error: "Error reading JSON"})
-		return
-	}
-
-	envPass := os.Getenv("TODO_PASSWORD")
-	if envPass == "" {
-		writeJSON(w, signinResp{Error: "Password not set on server"})
-		return
-	}
-
-	if req.Password != envPass {
-		w.WriteHeader(http.StatusUnauthorized)
-		writeJSON(w, signinResp{Error: "Invalid password"})
-		return
-	}
-
-	// create token with password hash
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"hash":   passwordHash(envPass),
-		"exp":    time.Now().Add(8 * time.Hour).Unix(),
-		"iat":    time.Now().Unix(),
-		"issuer": "todo-scheduler",
-	})
-
-	tokenStr, err := token.SignedString(jwtSecret)
-	if err != nil {
-		writeJSON(w, signinResp{Error: "Error generating token"})
-		return
-	}
-
-	writeJSON(w, signinResp{Token: tokenStr})
 }
 
 // authMiddleware checks the token from cookie "token"
-func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
+func authMiddleware(cfg AuthConfig, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		envPass := os.Getenv("TODO_PASSWORD")
-		if envPass == "" {
-			// if password is not set, protection is disabled
+		// if password is not set, protection is disabled
+		if cfg.Password == "" {
 			next(w, r)
 			return
 		}
 
 		cookie, err := r.Cookie("token")
 		if err != nil {
-			w.WriteHeader(http.StatusUnauthorized)
-			writeJSON(w, map[string]string{"error": "Not authorized"})
+			writeJSONError(w, http.StatusUnauthorized, "Not authorized")
 			return
 		}
 
@@ -96,21 +100,18 @@ func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			return jwtSecret, nil
 		})
 		if err != nil || !tok.Valid {
-			w.WriteHeader(http.StatusUnauthorized)
-			writeJSON(w, map[string]string{"error": "Invalid token"})
+			writeJSONError(w, http.StatusUnauthorized, "Invalid token")
 			return
 		}
 
 		claims, ok := tok.Claims.(jwt.MapClaims)
 		if !ok {
-			w.WriteHeader(http.StatusUnauthorized)
-			writeJSON(w, map[string]string{"error": "Invalid token"})
+			writeJSONError(w, http.StatusUnauthorized, "Invalid token")
 			return
 		}
 
-		if claims["hash"] != passwordHash(envPass) {
-			w.WriteHeader(http.StatusUnauthorized)
-			writeJSON(w, map[string]string{"error": "Invalid token"})
+		if claims["hash"] != cfg.Hash {
+			writeJSONError(w, http.StatusUnauthorized, "Invalid token")
 			return
 		}
 

@@ -2,13 +2,14 @@ package db
 
 import (
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+const DBDateFormat = "20060102"
 
 // Task structure
 type Task struct {
@@ -21,12 +22,6 @@ type Task struct {
 
 // AddTask adds a task to the scheduler table
 func AddTask(task *Task) (int64, error) {
-	if db == nil {
-		return 0, errors.New("database not initialized")
-	}
-	if task.Title == "" {
-		return 0, errors.New("title is required")
-	}
 	query := `INSERT INTO scheduler (date, title, comment, repeat) VALUES (?, ?, ?, ?)`
 	result, err := db.Exec(query, task.Date, task.Title, task.Comment, task.Repeat)
 	if err != nil {
@@ -41,10 +36,6 @@ func AddTask(task *Task) (int64, error) {
 
 // Tasks retrieves a list of tasks with a limit
 func Tasks(limit int, search string) ([]*Task, error) {
-	if db == nil {
-		return nil, errors.New("database not initialized")
-	}
-
 	var query strings.Builder
 	query.WriteString(`SELECT id, date, title, comment, repeat FROM scheduler`)
 
@@ -53,8 +44,8 @@ func Tasks(limit int, search string) ([]*Task, error) {
 		// check if search is a date in format 02.01.2006
 		parsedTime, err := time.Parse("02.01.2006", search)
 		if err == nil {
-			// convert to 20060102 format
-			date := parsedTime.Format("20060102")
+			// convert to DBDateFormat
+			date := parsedTime.Format(DBDateFormat)
 			query.WriteString(` WHERE date = ?`)
 			args = append(args, date)
 		} else {
